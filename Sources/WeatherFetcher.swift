@@ -32,21 +32,66 @@ func fetchData(from url: URL) async throws -> (Data, URLResponse) {
     }
 }
 
-// 4. FETCH FUNCTIONS (8 pts)
+// FETCH FUNCTIONS
+func buildWeatherURL(latitude: Double, longitude: Double) -> URL? {
+    let urlString = "https://api.open-meteo.com/v1/forecast?latitude=\(latitude)&longitude=\(longitude)&current_weather=true&timezone=auto"
+    return URL(string: urlString)
+}
 
-// TODO 4.1: Fonction buildWeatherURL(latitude:longitude:) -> URL? (1 pt)
-// URL: https://api.open-meteo.com/v1/forecast?latitude=XX&longitude=YY&current_weather=true
+func fetchWeather(for city: City) async throws -> CurrentWeather {
+    
+    guard let url = buildWeatherURL(latitude: city.latitude, longitude: city.longitude) else {
+        throw WeatherError.invalidURL
+    }
+    
+    let (data, response) = try await fetchData(from: url)
+    
+    guard let httpResponse = response as? HTTPURLResponse,
+          (200...299).contains(httpResponse.statusCode) else {
+        throw WeatherError.invalidResponse
+    }
+    
+    do {
+        let decoded = try JSONDecoder().decode(WeatherResponse.self, from: data)
+        return decoded.current_weather
+    } catch {
+        throw WeatherError.decodingError
+    }
+}
 
-// TODO 4.2: Fonction async fetchWeather(for city: City) throws -> CurrentWeather (3 pts)
-// - Construire l'URL
-// - Utiliser fetchData(from: url) pour obtenir (data, response)
-// - Vérifier code HTTP 200-299
-// - JSONDecoder().decode(WeatherResponse.self, from: data)
-// - Retourner currentWeather
-
-// TODO 4.3: Fonction async fetchMultipleCities(cities, cache) -> [(City, Result<CurrentWeather, Error>)] (4 pts)
-// - withTaskGroup
-// - Pour chaque ville: group.addTask { ... }
-// - Vérifier cache avant fetch
-// - Mettre en cache après fetch réussi
-// - Collecter tous les résultats avec for await
+func fetchMultipleCities(_ cities: [City], cache: WeatherCache) async -> [(City, Result<CurrentWeather, Error>)] {
+    
+    await withTaskGroup(of: (City, Result<CurrentWeather, Error>).self) { group in
+        
+        for city in cities {
+            group.addTask {
+                
+                // Vérifier cache
+                if let cachedWeather = await cache.get(city.name) {
+                    return (city, .success(cachedWeather))
+                }
+                
+                do {
+                    // Fetch API
+                    let weather = try await fetchWeather(for: city)
+                    
+                    //  Stocker dans cache
+                    await cache.set(weather, for: city.name)
+                    
+                    return (city, .success(weather))
+                } catch {
+                    return (city, .failure(error))
+                }
+            }
+        }
+        
+        var results: [(City, Result<CurrentWeather, Error>)] = []
+        
+        // Collecter résultats
+        for await result in group {
+            results.append(result)
+        }
+        
+        return results
+    }
+}
